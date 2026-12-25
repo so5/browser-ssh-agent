@@ -15,6 +15,9 @@ jobs:
         node-version: ['22.x', '24.x', '26.x']
     steps:
       - uses: actions/checkout@v4
+        with:
+          #the coverage gate looks for a stored result along the ancestors of the base
+          fetch-depth: 30
 
       - uses: actions/setup-node@v4
         with:
@@ -28,14 +31,41 @@ jobs:
       - run: npm run typecheck
 
       - run: npm test
+        if: matrix.node-version != '22.x'
+
+      #the same tests with the coverage, so that they do not run twice
+      - run: npm run coverage -- --coverage.reporter=text --coverage.reporter=lcov --coverage.reporter=json-summary
+        if: matrix.node-version == '22.x'
+
+      - name: Compare the coverage with that of the base
+        if: matrix.node-version == '22.x' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ALLOW_DECREASE=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -q 'any(.[]; .name == "coverage-decrease-ok")')
+          export ALLOW_DECREASE
+          node .github/scripts/coverageGate.mjs coverage/coverage-summary.json
 
       - run: npm run build
-
-      - run: npm run coverage
-        if: matrix.node-version == '22.x' && github.event_name == 'push'
 
       - uses: coverallsapp/github-action@v2
         if: matrix.node-version == '22.x' && github.event_name == 'push'
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           file: coverage/lcov.info
+
+  ci-ok:
+    needs:
+      - test
+    #a skipped job would count as a passed check for the branch protection
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        #a job which no runner acquired ends as "abandoned", so that only "success" can be accepted
+        run: |
+          echo "$NEEDS"
+          echo "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")'
